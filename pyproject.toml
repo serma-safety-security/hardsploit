@@ -15,13 +15,15 @@ classifiers = [
 packages = [
     {include = "hardsploit"}
 ]
-include = [ {path = "data/50-Hardsploit.rules" }, { path = "examples/" }]
+include = [ {path = "data/50-Hardsploit.rules" }, { path = "examples/" }, { path = "hardsploit/tools/wdi-simple.exe" }]
 exclude = [".gitignore"]
 
 [tool.poetry.dependencies]
 python = ">=3.8"
 colorama = "^0.4.6"
 pyusb = "^1.2.1"
+libusb-package = "^1.0"
+pyfu-usb = "^0.1"
 
 [build-system]
 requires = ["poetry-core>=1.0.0"]

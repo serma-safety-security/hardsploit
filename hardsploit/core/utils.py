@@ -1,5 +1,8 @@
 import usb.core
+import libusb_package
 from colorama import Fore, Style
+
+_backend = libusb_package.get_libusb1_backend()
 
 
 class HardsploitUtils:
@@ -30,11 +33,13 @@ class HardsploitUtils:
     def reverse_bit(byte):
         return int('{:08b}'.format(byte)[::-1], 2)
 
-    # Obtain the number of hardsploit connected to PC
+    # Obtain the number of hardsploit connected to PC (normal + DFU mode)
     # Return number
     @staticmethod
     def get_number_of_board_available():
-        return len(list(usb.core.find(idVendor=0x0483, idProduct=0xFFFF, find_all=True)))
+        normal = list(usb.core.find(idVendor=0x0483, idProduct=0xFFFF, find_all=True, backend=_backend))
+        dfu = list(usb.core.find(idVendor=0x0483, idProduct=0xDF11, find_all=True, backend=_backend))
+        return len(normal) + len(dfu)
 
     # Return only odd or even tab elements
     @staticmethod
