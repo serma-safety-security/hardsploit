@@ -1,8 +1,35 @@
+import sys
 import time
 import usb.core
 import usb.util
+import libusb_package
 
 from hardsploit.core import HardsploitConstant, HardsploitUtils, HardsploitError
+
+_backend = libusb_package.get_libusb1_backend()
+
+
+def _try_open_device(dev):
+    """Test if a USB device can be opened (i.e. has a working driver on Windows)."""
+    try:
+        cfg = dev.get_active_configuration()
+        return True
+    except (usb.core.USBError, NotImplementedError):
+        return False
+
+
+def _ensure_driver(vid, pid, name):
+    """On Windows, install the WinUSB driver if the device can't be opened."""
+    if sys.platform != "win32":
+        return
+    try:
+        from hardsploit.core.winusb import install_winusb_driver
+        print(f"Installing WinUSB driver for {name} ({hex(vid)}:{hex(pid)})...")
+        install_winusb_driver(vid, pid, name=name)
+        print(f"WinUSB driver installed for {name}.")
+    except Exception as e:
+        print(f"Warning: Could not auto-install WinUSB driver for {name}: {e}")
+        print("You may need to install it manually using Zadig (https://zadig.akeo.ie/).")
 
 
 class HardsploitUSBCommunication:
@@ -18,20 +45,33 @@ class HardsploitUSBCommunication:
     # Connect board and get an instance to work with
     # Return USB_STATE
     def connect(self):
-        # self.usb = LIBUSB::Context.new
-        self.devices = list(usb.core.find(idVendor=0x0483, idProduct=0xFFFF, find_all=True))
+        self.devices = list(usb.core.find(idVendor=0x0483, idProduct=0xFFFF, find_all=True, backend=_backend))
         if len(self.devices) == 0:
             self.dev = None
-            self.devices = list(usb.core.find(idVendor=0x0483, idProduct=0xDF11, find_all=True))
+            self.devices = list(usb.core.find(idVendor=0x0483, idProduct=0xDF11, find_all=True, backend=_backend))
             if len(self.devices) == 0:
                 raise HardsploitError.HardsploitNotFound
             else:
+                # Check if device can be opened; if not, try installing WinUSB driver
+                if not _try_open_device(self.devices[0]):
+                    _ensure_driver(0x0483, 0xDF11, "Hardsploit DFU")
+                    # Re-enumerate after driver install
+                    self.devices = list(usb.core.find(idVendor=0x0483, idProduct=0xDF11, find_all=True, backend=_backend))
+                    if len(self.devices) == 0:
+                        raise HardsploitError.HardsploitNotFound
+                self.dev = self.devices[0]
                 print("!!! DFU STATE : only loadFirmware('uC') available !!!!")
                 self.dfu = True
         else:
             if len(self.devices) <= 0:
                 raise HardsploitError.HardsploitNotFound
             else:
+                # Check if device can be opened; if not, try installing WinUSB driver
+                if not _try_open_device(self.devices[0]):
+                    _ensure_driver(0x0483, 0xFFFF, "Hardsploit")
+                    self.devices = list(usb.core.find(idVendor=0x0483, idProduct=0xFFFF, find_all=True, backend=_backend))
+                    if len(self.devices) == 0:
+                        raise HardsploitError.HardsploitNotFound
                 try:
                     if self.dev is None:
                         for device in self.devices:
@@ -46,8 +86,7 @@ class HardsploitUSBCommunication:
                     raise HardsploitError.USBError
 
     def reconnect(self):
-        # @usb = LIBUSB::Context.new
-        self.devices = usb.core.find(idVendor=0x0483, idProduct=0xFFFF, find_all=True)
+        self.devices = usb.core.find(idVendor=0x0483, idProduct=0xFFFF, find_all=True, backend=_backend)
         if len(list(self.devices)) == 0:
             self.dev = None
             raise HardsploitError.HardsploitNotFound

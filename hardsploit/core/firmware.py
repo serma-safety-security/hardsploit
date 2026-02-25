@@ -1,11 +1,106 @@
 from pathlib import Path
 from datetime import datetime
-import os
 import time
 import inspect
 
+import usb.core
+import libusb_package
+from pyfu_usb import dfu, dfuse, descriptor
+
 from hardsploit.core import HardsploitUSBCommunication, HardsploitUtils, HardsploitConstant, \
     HardsploitError
+
+_backend = libusb_package.get_libusb1_backend()
+
+
+def _flash_uc_firmware(firmware_path, dev):
+    """Flash microcontroller firmware via DFU using pyfu-usb (replaces dfu-util).
+
+    Args:
+        firmware_path: Path to the .bin firmware file.
+        dev: Already-opened pyusb Device in DFU mode (from HardsploitAPI.dev).
+    """
+
+    with open(firmware_path, 'rb') as f:
+        data = f.read()
+
+    interface = 0
+    t_start = time.time()
+    try:
+        dfu.claim_interface(dev, interface)
+
+        # Initialize DFU state machine — clear any error/stale state
+        try:
+            state = dfu.get_state(dev, interface)
+        except (RuntimeError, usb.core.USBError):
+            # Device in error state or couldn't read status — clear and retry
+            try:
+                dfu.clear_status(dev, interface)
+            except usb.core.USBError:
+                pass
+            state = dfu.get_state(dev, interface)
+
+        dfu_desc = descriptor.get_dfu_descriptor(dev)
+        if dfu_desc is None:
+            raise RuntimeError("No DFU descriptor found — is the board in DFU/bootloader mode?")
+
+        HardsploitUtils.console_info(f"Flashing uC firmware ({len(data)} bytes)...\n")
+
+        if dfu_desc.bcdDFUVersion == dfuse.DFUSE_VERSION_NUMBER:
+            # STM32 DfuSe protocol — erase pages then download
+            # Collect pages to erase for progress tracking
+            pages_to_erase = []
+            for segment in descriptor.get_memory_layout(dev, interface):
+                for page_num in range(segment.num_pages):
+                    page_addr = segment.addr + page_num * segment.page_size
+                    if 0x08000000 <= page_addr <= 0x08000000 + len(data):
+                        pages_to_erase.append(page_addr)
+
+            # Erase phase (0-30% of progress)
+            for i, page_addr in enumerate(pages_to_erase):
+                dfuse.page_erase(dev, interface, page_addr)
+                if pages_to_erase:
+                    percent = int((i + 1) / len(pages_to_erase) * 30)
+                    HardsploitUtils.console_progress(percent=percent, start_time=t_start, end_time=time.time())
+
+            # Download phase (30-95% of progress)
+            bytes_downloaded = 0
+            while bytes_downloaded < len(data):
+                chunk_size = min(dfu_desc.wTransferSize, len(data) - bytes_downloaded)
+                chunk = data[bytes_downloaded:bytes_downloaded + chunk_size]
+                dfuse.set_address(dev, interface, 0x08000000 + bytes_downloaded)
+                dfu.download(dev, interface, 2, chunk)
+                bytes_downloaded += chunk_size
+                percent = 30 + int(bytes_downloaded / len(data) * 65)
+                HardsploitUtils.console_progress(percent=percent, start_time=t_start, end_time=time.time())
+
+            # Set jump address and signal end
+            dfuse.set_address(dev, interface, 0x08000000)
+            try:
+                dfu.download(dev, interface, 0, None)
+            except usb.core.USBError:
+                pass  # Expected when exiting DFU
+        else:
+            # Standard DFU protocol
+            transaction = 0
+            bytes_downloaded = 0
+            while bytes_downloaded < len(data):
+                chunk_size = min(dfu_desc.wTransferSize, len(data) - bytes_downloaded)
+                chunk = data[bytes_downloaded:bytes_downloaded + chunk_size]
+                dfu.download(dev, interface, transaction, chunk)
+                transaction += 1
+                bytes_downloaded += chunk_size
+                percent = int(bytes_downloaded / len(data) * 95)
+                HardsploitUtils.console_progress(percent=percent, start_time=t_start, end_time=time.time())
+            try:
+                dfu.download(dev, interface, 0, None)
+            except usb.core.USBError:
+                pass
+
+        HardsploitUtils.console_progress(percent=100, start_time=t_start, end_time=time.time())
+        HardsploitUtils.console_info("uC firmware flashed successfully.\n")
+    finally:
+        dfu.release_interface(dev)
 
 
 class HardsploitFirmware(HardsploitUSBCommunication):
@@ -15,7 +110,8 @@ class HardsploitFirmware(HardsploitUSBCommunication):
         base_path = Path(Path(inspect.getfile(lambda: None)).parents[1], 'firmwares/fpga/').resolve()
         if self.dfu:
             if firmware == 'uC':
-                os.system(f"dfu-util -D 0483:df11 -a 0 -s 0x08000000 -R --download {Path(base_path.parents[1], 'firmwares/uc/HARDSPLOIT_FIRMWARE_UC.bin')}")
+                uc_path = Path(base_path.parents[1], 'firmwares/uc/HARDSPLOIT_FIRMWARE_UC.bin')
+                _flash_uc_firmware(uc_path, self.dev)
             else:
                 raise HardsploitError.ApiInvalidFirmware
         else:
@@ -51,7 +147,7 @@ class HardsploitFirmware(HardsploitUSBCommunication):
                 self.upload_firmware(path_firmware=firmware_path, check_firmware=False)
             else:
                 raise HardsploitError.ApiInvalidFirmware
-        
+
     # Wait to receive data
     # * +pathFirmware+:: path of rpd file (vhdl)
     # * +checkFirmware+:: boolean if check is needed (recommended false, in case issue true to check)
